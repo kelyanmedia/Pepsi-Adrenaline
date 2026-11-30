@@ -83,6 +83,30 @@ main{max-width:1400px;margin:0 auto;padding:22px 24px 80px}
 .tab.dup[aria-selected=true] b{background:rgba(18,13,2,.18);color:#120d02;animation:none}
 @keyframes pulseDup{50%{box-shadow:0 0 0 6px rgba(255,138,31,0)}0%{box-shadow:0 0 0 0 rgba(255,138,31,.55)}}
 .warn{color:#ff8a1f;margin-left:6px;font-size:14px;cursor:help}
+.tag.tg{color:#ffc58a;border-color:rgba(255,138,31,.45);background:rgba(255,138,31,.1)}
+.tab.sync{margin-left:auto}
+.tab.sync + .tab.dup{margin-left:0}
+.sync[hidden]{display:none}
+.sync{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+.sync>*{min-width:0}
+.sc{background:var(--panel);border:1px solid var(--line);padding:22px 24px}
+.sc h3{font-family:var(--display);font-weight:600;font-size:22px;letter-spacing:.08em;text-transform:uppercase;color:var(--gold-hi);margin-bottom:8px}
+.sc p,.sc li{color:#cfc7b5;font-size:15px;line-height:1.55}
+.sc ol{margin:10px 0 16px 20px;display:grid;gap:3px}
+.sc b{color:var(--text)}
+.sc-row{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.file{position:relative;overflow:hidden}
+.file input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.sc textarea{width:100%;min-height:120px;font:inherit;font-size:14px;color:inherit;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.15);padding:12px 14px;outline:0;resize:vertical}
+.sc textarea:focus{border-color:var(--gold)}
+.sum{display:flex;gap:10px;flex-wrap:wrap;margin:4px 0 14px}
+.sum span{padding:6px 14px;border:1px solid var(--line);font-size:15px}
+.sum .bad{color:#ffc58a;border-color:rgba(255,138,31,.5);background:rgba(255,138,31,.08)}
+.sum .good{color:var(--ok);border-color:rgba(67,224,107,.4)}
+.sc table{min-width:900px}
+.sc .wrap{max-height:none;min-height:0}
+.okmsg{color:var(--ok);font-size:15px;margin-top:10px}
+.errmsg{color:var(--err);font-size:15px;margin-top:10px}
 .dups{display:grid;gap:16px}
 .dups[hidden]{display:none}
 .dg{background:var(--panel);border:1px solid var(--line);border-left:3px solid #ff8a1f}
@@ -111,7 +135,7 @@ main{max-width:1400px;margin:0 auto;padding:22px 24px 80px}
 .dempty b{display:block;font-family:var(--display);font-size:22px;letter-spacing:.1em;text-transform:uppercase;color:var(--ok);margin-bottom:6px}
 .dlink{background:none;border:0;color:var(--muted);text-decoration:underline;text-underline-offset:3px;cursor:pointer;font-size:14px;margin-top:6px}
 .dlink:hover{color:var(--gold-hi)}
-@media(max-width:760px){.tab.dup{margin-left:0}.dr{grid-template-columns:auto 1fr}.dr .btn{grid-column:2;justify-self:start}}
+@media(max-width:760px){.tab.dup,.tab.sync{margin-left:0}.dr{grid-template-columns:auto 1fr}.dr .btn{grid-column:2;justify-self:start}}
 .bar{display:flex;gap:12px;margin-bottom:16px;flex-wrap:wrap}
 td.cap{color:var(--gold-hi);font-weight:600}
 .bar .grow{flex:1;min-width:220px}
@@ -179,13 +203,33 @@ tr.fresh{animation:fresh 4s ease-out}
     <div class="tabs" role="tablist">
       <button class="tab" type="button" role="tab" data-tab="apps" aria-selected="true">Заявки<b id="cApps">0</b></button>
       <button class="tab" type="button" role="tab" data-tab="players" aria-selected="false">Игроки<b id="cPlayers">0</b></button>
+      <button class="tab sync" type="button" role="tab" data-tab="sync" aria-selected="false" title="Найти заявки, которые есть в Telegram-группе, но не попали в базу">Сверка с Telegram</button>
       <button class="tab dup" type="button" role="tab" data-tab="dups" id="tabDup" aria-selected="false" title="Заявки с одинаковым телефоном, Steam ID или названием команды">Дубли<b id="cDups">0</b></button>
     </div>
     <div class="bar" id="bar">
       <input class="grow" id="q" type="search" placeholder="Поиск: имя, телефон, команда, ник, номер…">
-      <select id="ft"><option value="">Все типы</option><option value="Команда">Только команды</option><option value="Соло">Только соло</option></select>
+      <select id="ft"><option value="">Все типы</option><option value="Команда">Только команды</option><option value="Соло">Только соло</option><option value="src:tg">Восстановлены из Telegram</option></select>
     </div>
     <div class="dups" id="dups" hidden></div>
+    <div class="sync" id="sync" hidden>
+      <div class="sc">
+        <h3>Сверка с Telegram</h3>
+        <p>Если сервер не смог сохранить заявку, форма всё равно отправляет её в группу — но <b>без строки «🏆 Участник #…»</b> (с 30.11 — с пометкой «⚠️ НЕ СОХРАНЕНО В БАЗЕ»), и в админке её нет. Здесь такие заявки находятся и добавляются в базу.</p>
+        <ol>
+          <li>Telegram Desktop → группа с заявками → <b>⋮ → «Экспорт истории чата»</b>.</li>
+          <li>Снимите все галочки (фото, видео, файлы), формат — <b>«Машиночитаемый JSON»</b>.</li>
+          <li>Загрузите полученный <b>result.json</b> сюда — или вставьте текст заявок из Telegram в поле ниже.</li>
+        </ol>
+        <div class="sc-row">
+          <span class="btn btn-ghost file">Выбрать result.json<input type="file" id="syncFile" accept=".json,application/json"></span>
+          <span id="syncFileName" class="dnote"></span>
+        </div>
+        <textarea id="syncText" placeholder="…или вставьте сюда одну или несколько заявок из Telegram (как они пришли в группу)"></textarea>
+        <div class="sc-row"><button class="btn btn-gold" id="syncRun" type="button">Проверить</button></div>
+        <div id="syncMsg"></div>
+      </div>
+      <div id="syncOut"></div>
+    </div>
     <div class="wrap" id="tbl">
       <table>
         <thead id="head"></thead>
@@ -256,36 +300,37 @@ const roleOrder = r => r === "Капитан" ? 0 : r === "Соло" ? 0 : parse
 
 function match(r) {
   const q = $("#q").value.trim().toLowerCase(), t = $("#ft").value;
-  return (!t || r.type === t) && (!q || Object.values(r).join(" ").toLowerCase().includes(q));
+  return (!t || (t === "src:tg" ? r.src === "tg" : r.type === t)) && (!q || Object.values(r).join(" ").toLowerCase().includes(q));
 }
 const fApps = () => apps.filter(match);
 const fPlayers = () => players.filter(match);
 
 const HEAD = {
-  apps: ["№", "Дата", "День", "Время", "Тип", "Команда", "Капитан / игрок", "Телефон", "Ник", "Steam ID", "Игроков", "Язык"],
-  players: ["№ заявки", "Дата", "Тип", "Команда", "Роль", "Имя", "Ник", "Steam ID", "Телефон"]
+  apps: ["№", "Дата", "День", "Время", "Тип", "Команда", "Капитан / игрок", "Телефон", "Ник", "Steam ID", "Игроков", "Язык", "Источник"],
+  players: ["№ заявки", "Дата", "Тип", "Команда", "Роль", "Имя", "Ник", "Steam ID", "Телефон", "Источник"]
 };
 function render() {
   computeDups();
-  $("#bar").hidden = $("#tbl").hidden = tab === "dups"; $("#dups").hidden = tab !== "dups";
+  $("#bar").hidden = $("#tbl").hidden = tab === "dups" || tab === "sync"; $("#dups").hidden = tab !== "dups"; $("#sync").hidden = tab !== "sync";
   $("#sAll").textContent = apps.length;
   $("#sTeam").textContent = apps.filter(r => r.type === "Команда").length;
   $("#sSolo").textContent = apps.filter(r => r.type === "Соло").length;
   $("#sPlayers").textContent = players.length;
   $("#cApps").textContent = apps.length; $("#cPlayers").textContent = players.length;
   if (tab === "dups") { renderDups(); return; }
+  if (tab === "sync") return;
   $("#head").innerHTML = "<tr>" + HEAD[tab].map(h => `<th>${h}</th>`).join("") + "</tr>";
   const tag = t => `<span class="tag ${t === "Соло" ? "solo" : "team"}">${esc(t)}</span>`;
   let html = "";
   if (tab === "apps") {
     const list = fApps();
     html = list.map(r => `<tr class="${!first && !known.has(r.number) ? "fresh" : ""}"><td class="num">#${r.number}${warn(r.number)}</td><td>${esc(r.date)}</td><td class="dim">${esc(r.day)}</td><td>${esc(r.time)}</td>
-      <td>${tag(r.type)}</td><td>${esc(r.team || "—")}</td><td>${esc(r.name)}</td><td>${esc(r.phone)}</td><td>${esc(r.nick || "—")}</td><td>${esc(r.steam || "—")}</td><td>${r.count}</td><td class="dim">${r.lang === "uz" ? "UZ" : "RU"}</td></tr>`).join("");
+      <td>${tag(r.type)}</td><td>${esc(r.team || "—")}</td><td>${esc(r.name)}</td><td>${esc(r.phone)}</td><td>${esc(r.nick || "—")}</td><td>${esc(r.steam || "—")}</td><td>${r.count}</td><td class="dim">${r.lang === "uz" ? "UZ" : "RU"}</td><td>${srcTag(r.src)}</td></tr>`).join("");
     $("#empty").hidden = list.length > 0;
   } else {
     const list = fPlayers();
     html = list.map(r => `<tr class="${!first && !known.has(r.number) ? "fresh" : ""}"><td class="num">#${r.number}${warn(r.number)}</td><td>${esc(r.date)}</td><td>${tag(r.type)}</td><td>${esc(r.team || "—")}</td>
-      <td class="${r.role === "Капитан" ? "cap" : "dim"}">${r.role === "Капитан" ? "👑 " : ""}${esc(r.role)}</td><td>${esc(r.name)}</td><td>${esc(r.nick || "—")}</td><td>${esc(r.steam || "—")}</td><td>${esc(r.phone)}</td></tr>`).join("");
+      <td class="${r.role === "Капитан" ? "cap" : "dim"}">${r.role === "Капитан" ? "👑 " : ""}${esc(r.role)}</td><td>${esc(r.name)}</td><td>${esc(r.nick || "—")}</td><td>${esc(r.steam || "—")}</td><td>${esc(r.phone)}</td><td>${srcTag(r.src)}</td></tr>`).join("");
     $("#empty").hidden = list.length > 0;
   }
   $("#rows").innerHTML = html;
@@ -298,6 +343,140 @@ document.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click",
   document.querySelectorAll("[data-tab]").forEach(x => x.setAttribute("aria-selected", x === b));
   render();
 }));
+
+/* ---------- источник заявки ---------- */
+const srcName = s => s === "tg" ? "Восстановлена из Telegram" : "Сайт";
+const srcTag = s => s === "tg" ? `<span class="tag tg" title="Заявка не сохранилась на сервере и добавлена через «Сверку с Telegram»">Telegram</span>` : `<span class="dim">сайт</span>`;
+
+/* ---------- сверка с Telegram: разбор сообщений бота ---------- */
+const flatText = t => Array.isArray(t) ? t.map(x => typeof x === "string" ? x : (x && x.text) || "").join("") : String(t || "");
+function splitApps(text) {
+  const lines = String(text).replace(/\r/g, "").split("\n"), chunks = [];
+  let cur = [];
+  for (const l of lines) {
+    if (/Новая заявка/.test(l)) {
+      // строки «🏆 Участник #N» / «⚠️ НЕ СОХРАНЕНО» стоят перед заголовком — переносим их в новую заявку
+      const pre = [];
+      while (cur.length && /Участник\s*#\d+|НЕ СОХРАНЕНО/.test(cur[cur.length - 1])) pre.unshift(cur.pop());
+      cur = [...pre, l]; chunks.push(cur);
+    } else cur.push(l);
+  }
+  return chunks.map(c => c.join("\n"));
+}
+const pad2 = v => String(v).padStart(2, "0");
+function parseApp(txt, fallback) {
+  const get = re => { const m = re.exec(txt); return m ? m[1].trim() : ""; };
+  const dash = v => /^[—–-]?$/.test(v) ? "" : v;
+  const solo = /Новая заявка\s*[—–-]\s*СОЛО/i.test(txt);
+  let date = get(/Дата:\s*(\d{2}\.\d{2}\.\d{4})/), day = get(/Дата:\s*\d{2}\.\d{2}\.\d{4},\s*([^\n]+)/);
+  let time = get(/Время:\s*(\d{1,2}:\d{2}(?::\d{2})?)/);
+  if (!date && fallback) { const d = new Date(fallback); if (!isNaN(d)) { date = `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()}`; time = time || `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; } }
+  if (time && time.length < 8) time = time.split(":").map(pad2).join(":") + (time.split(":").length === 2 ? ":00" : "");
+  const tgNumber = Number(get(/Участник\s*#(\d+)/)) || 0;
+  const lang = /Язык сайта:\s*O.?zbek/i.test(txt) ? "uz" : "ru";
+  let players = [], team = "";
+  if (solo) {
+    players = [{ name: get(/Имя:\s*([^\n]+)/), phone: get(/Телефон:\s*([^\n]+)/), nick: dash(get(/Ник:\s*([^\n]+)/)), steam: dash(get(/Steam ID:\s*([^\n]+)/)) }];
+  } else {
+    team = get(/Команда:\s*([^\n]+)/);
+    let sub = null, last = null;
+    for (const raw of txt.split("\n")) {
+      const l = raw.trim();
+      const st = /^Steam:\s*(.+)$/.exec(l);
+      if (st && last) { last.steam = dash(st[1].trim()); continue; }
+      const m = /^(?:\S*\s*Капитан:|\S*\s*Запасной:|\d+\.)\s*(.+)$/.exec(l);
+      if (!m) continue;
+      const i = m[1].lastIndexOf("·"); if (i < 0) continue;
+      const who = m[1].slice(0, i).trim(), phone = m[1].slice(i + 1).trim();
+      const nm = /^(.*?)\s*\((.*)\)$/.exec(who);
+      const p = { name: nm ? nm[1].trim() : who, nick: nm ? nm[2].trim() : "", phone, steam: "" };
+      if (/Запасной:/.test(l)) sub = p; else players.push(p);
+      last = p;
+    }
+    if (sub) players.push(sub);
+  }
+  return { type: solo ? "solo" : "team", team, players, date, day, time, lang, tgNumber };
+}
+function collectApps(raw) {
+  const out = []; let bad = 0;
+  const take = (txt, when) => splitApps(txt).forEach(c => { const a = parseApp(c, when); if (a.players.length && a.players.every(p => p.name && phoneKey(p.phone))) out.push(a); else bad++; });
+  let j = null; try { j = JSON.parse(raw); } catch (e) {}
+  if (j && Array.isArray(j.messages)) j.messages.forEach(m => { const t = flatText(m.text); if (/Новая заявка/.test(t)) take(t, m.date); });
+  else if (j && Array.isArray(j.chats && j.chats.list)) j.chats.list.forEach(c => (c.messages || []).forEach(m => { const t = flatText(m.text); if (/Новая заявка/.test(t)) take(t, m.date); }));
+  else take(raw, null);
+  // одно и то же сообщение могли вставить дважды
+  const seen = new Set();
+  return { apps: out.filter(a => { const k = a.type + a.date + a.time + a.players.map(p => phoneKey(p.phone)).join(); if (seen.has(k)) return false; seen.add(k); return true; }), bad };
+}
+// есть ли заявка в базе: соло — совпал телефон; команда — 2+ телефона или телефон + название
+function findInDb(a) {
+  const ph = a.players.map(p => phoneKey(p.phone)).filter(Boolean), tk = teamKey(a.team);
+  const byNum = new Map();
+  players.forEach(p => { const k = phoneKey(p.phone); if (k && ph.includes(k)) byNum.set(p.number, (byNum.get(p.number) || 0) + 1); });
+  for (const [n, o] of byNum) {
+    const app = apps.find(x => x.number === n);
+    if (a.type === "solo" ? o >= 1 : o >= 2 || (o >= 1 && app && tk && teamKey(app.team) === tk)) return n;
+  }
+  return 0;
+}
+let syncApps = [], syncPick = new Set(), syncRaw = "";
+function runSync() {
+  const raw = syncRaw || $("#syncText").value;
+  const msg = $("#syncMsg"); msg.innerHTML = "";
+  if (!raw.trim()) { msg.innerHTML = `<p class="errmsg">Загрузите result.json или вставьте текст заявок.</p>`; return; }
+  const { apps: found, bad } = collectApps(raw);
+  syncApps = found.map(a => ({ ...a, inDb: findInDb(a) }));
+  syncPick = new Set(syncApps.map((a, i) => a.inDb ? -1 : i).filter(i => i >= 0));
+  renderSync(bad);
+}
+function renderSync(bad = 0) {
+  const miss = syncApps.map((a, i) => ({ a, i })).filter(x => !x.a.inDb), have = syncApps.length - miss.length;
+  let h = `<div class="sc"><div class="sum"><span>Заявок в Telegram: <b>${syncApps.length}</b></span><span class="good">Есть в базе: <b>${have}</b></span><span class="${miss.length ? "bad" : "good"}">Нет в базе: <b>${miss.length}</b></span>${bad ? `<span>Не распознано: ${bad}</span>` : ""}</div>`;
+  if (!syncApps.length) h += `<p>В тексте не найдено ни одной заявки. Нужен экспорт именно той группы, куда приходят заявки, или текст сообщений бота.</p>`;
+  else if (!miss.length) h += `<p>Все заявки из Telegram уже есть в базе.</p>`;
+  else {
+    h += `<p>Эти заявки есть в Telegram, но их нет в админке. Отметьте нужные и нажмите «Добавить в базу» — они получат новые номера, сохранят дату и время из сообщения и будут помечены «Telegram» в колонке «Источник».</p>
+    <div class="wrap" style="margin-top:12px"><table><thead><tr><th><input type="checkbox" id="syncAll" ${syncPick.size === miss.length ? "checked" : ""}></th><th>Дата</th><th>Время</th><th>Тип</th><th>Команда</th><th>Капитан / игрок</th><th>Телефон</th><th>Игроков</th><th>В Telegram</th></tr></thead><tbody>
+    ${miss.map(({ a, i }) => `<tr><td><input type="checkbox" data-pick="${i}" ${syncPick.has(i) ? "checked" : ""}></td><td>${esc(a.date)}</td><td>${esc(a.time)}</td><td><span class="tag ${a.type === "solo" ? "solo" : "team"}">${a.type === "solo" ? "Соло" : "Команда"}</span></td><td>${esc(a.team || "—")}</td><td>${esc(a.players[0].name)}</td><td>${esc(a.players[0].phone)}</td><td>${a.players.length}</td><td class="dim">${a.tgNumber ? "был #" + a.tgNumber : "без номера"}</td></tr>`).join("")}
+    </tbody></table></div>
+    <div class="sc-row" style="margin-top:16px"><button class="btn btn-gold" id="syncAdd" type="button" ${syncPick.size ? "" : "disabled"}>Добавить в базу (${syncPick.size})</button></div>`;
+  }
+  h += `<div id="syncRes"></div></div>`;
+  $("#syncOut").innerHTML = h;
+}
+$("#syncFile").addEventListener("change", e => {
+  const f = e.target.files[0]; if (!f) return;
+  $("#syncFileName").textContent = f.name + " · " + Math.round(f.size / 1024) + " КБ";
+  const rd = new FileReader();
+  rd.onload = () => { syncRaw = String(rd.result || ""); runSync(); };
+  rd.readAsText(f);
+});
+$("#syncText").addEventListener("input", () => { syncRaw = ""; $("#syncFile").value = ""; $("#syncFileName").textContent = ""; });
+$("#syncRun").addEventListener("click", runSync);
+$("#syncOut").addEventListener("change", e => {
+  if (e.target.id === "syncAll") { syncApps.forEach((a, i) => { if (!a.inDb) e.target.checked ? syncPick.add(i) : syncPick.delete(i); }); renderSync(); return; }
+  const i = e.target.dataset.pick; if (i == null) return;
+  e.target.checked ? syncPick.add(+i) : syncPick.delete(+i); renderSync();
+});
+$("#syncOut").addEventListener("click", async e => {
+  if (e.target.id !== "syncAdd" || !creds) return;
+  const items = [...syncPick].map(i => syncApps[i]).filter(Boolean);
+  if (!items.length || !confirm(`Добавить в базу ${items.length} заявок из Telegram?`)) return;
+  const b = e.target; b.disabled = true; b.textContent = "Добавляем…";
+  try {
+    const j = await call({ action: "import", items, ...creds });
+    if (!j.ok) throw new Error(j.error);
+    await refresh();
+    syncApps = syncApps.map(a => ({ ...a, inDb: findInDb(a) }));
+    syncPick = new Set();
+    renderSync();
+    const ex = (j.skipped || []).filter(s => s.reason === "exists").length;
+    $("#syncRes").innerHTML = `<p class="okmsg">Добавлено: ${j.added.length ? j.added.map(n => "#" + n).join(", ") : "0"}${ex ? ` · уже были в базе: ${ex}` : ""}</p>`;
+  } catch (err) {
+    b.disabled = false; b.textContent = `Добавить в базу (${items.length})`;
+    $("#syncRes").innerHTML = `<p class="errmsg">Не получилось добавить. Попробуйте ещё раз.</p>`;
+  }
+});
 
 /* ---------- дубли: автопоиск по телефону, Steam ID и названию команды ---------- */
 let dupGroups = [], dupNums = new Set(), ignored = new Set(), ignoredFound = 0, showIgnored = false, keepSel = {}, lastDupHtml = "", busy = false;
@@ -446,11 +625,11 @@ $("#xls").addEventListener("click", () => {
   };
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, sheet(HEAD.apps,
-    a.map(r => [r.number, r.date, r.day, r.time, r.type, r.team, r.name, r.phone, r.nick, r.steam || "", r.count, r.lang === "uz" ? "UZ" : "RU"]),
-    [6, 12, 14, 10, 10, 22, 22, 19, 16, 24, 9, 7]), "Заявки");
+    a.map(r => [r.number, r.date, r.day, r.time, r.type, r.team, r.name, r.phone, r.nick, r.steam || "", r.count, r.lang === "uz" ? "UZ" : "RU", srcName(r.src)]),
+    [6, 12, 14, 10, 10, 22, 22, 19, 16, 24, 9, 7, 22]), "Заявки");
   XLSX.utils.book_append_sheet(wb, sheet(HEAD.players,
-    pl.map(r => [r.number, r.date, r.type, r.team, r.role, r.name, r.nick, r.steam || "", r.phone]),
-    [10, 12, 10, 22, 12, 22, 16, 19]), "Игроки");
+    pl.map(r => [r.number, r.date, r.type, r.team, r.role, r.name, r.nick, r.steam || "", r.phone, srcName(r.src)]),
+    [10, 12, 10, 22, 12, 22, 16, 24, 19, 22]), "Игроки");
   const d = new Date(), pad = n => String(n).padStart(2, "0");
   XLSX.writeFile(wb, `adrenaline-cyberfest-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.xlsx`);
 });

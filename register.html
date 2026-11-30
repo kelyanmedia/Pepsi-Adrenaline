@@ -256,7 +256,7 @@ function tgText(d) {
   const solo = d.type === "solo";
   const who = p => `${esc(p.name)}${p.nick ? " (" + esc(p.nick) + ")" : ""} · ${esc(p.phone)}${p.steam ? "\n     Steam: " + esc(p.steam) : ""}`;
   const head = [
-    d.number ? `🏆 <b>Участник #${d.number}</b>` : null,
+    d.number ? `🏆 <b>Участник #${d.number}</b>` : `⚠️ <b>НЕ СОХРАНЕНО В БАЗЕ САЙТА</b> — сервер не ответил. Добавьте заявку: админка → «Сверка с Telegram».`,
     `🔥 <b>Новая заявка</b> — ${solo ? "СОЛО игрок" : "КОМАНДА"}`,
     "",
     `🗓 <b>Дата:</b> ${d.date}, ${d.day}`,
@@ -289,11 +289,18 @@ async function sendApplication(data) {
     if (!j.ok) throw new Error(j.description || "telegram error");
   };
   if (CONFIG.api) {
+    // до 3 попыток: временный сбой сети или сервера больше не уводит заявку мимо базы.
+    // rid один на все попытки — если первая сохранилась, повтор вернёт тот же номер, а не создаст дубль.
+    const rid = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
     let j = null;
-    try {
-      const r = await fetch(CONFIG.api, { method: "POST", body: JSON.stringify({ action: "register", ...data }) });
-      j = await r.json();
-    } catch (e) { j = null; }
+    for (let a = 1; a <= 3; a++) {
+      try {
+        const r = await fetch(CONFIG.api, { method: "POST", body: JSON.stringify({ action: "register", rid, ...data }) });
+        j = await r.json();
+      } catch (e) { j = null; }
+      if (j && (j.ok || j.error === "closed" || j.error === "invalid")) break;
+      if (a < 3) await new Promise(res => setTimeout(res, a * 1500));
+    }
     if (j && j.error === "closed") { const e = new Error("closed"); e.closed = true; throw e; }
     if (j && j.ok) {
       const full = { ...data, number: j.number, date: j.date, day: j.day, time: j.time };

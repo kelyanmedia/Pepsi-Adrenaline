@@ -5,6 +5,7 @@
  *   POST /api/registrations { action: "list", login, password }               → данные для /admin
  *   POST /api/registrations { action: "setReg", login, password, open }      → открыть / закрыть регистрацию вручную
  *   POST /api/registrations { action: "dupDelete"|"dupMerge"|"dupIgnore", numbers, keep, login, password } → чистка дублей в админке
+ *   POST /api/registrations { action: "import", items[], login, password }    → добавить заявки, которые есть только в Telegram
  *   GET  /api/registrations                                                   → { open } — идёт ли сейчас регистрация
  *
  * Регистрация закрывается автоматически в REG_END (28.11, 20:00 по Ташкенту). Админ может закрыть её
@@ -31,19 +32,42 @@ const REG_END = Date.parse("2026-11-28T20:00:00+05:00");
 const DB_CAPTION = "📦 База заявок сайта adrenalinefest.uz (зашифрована). Не удаляйте это сообщение — из него работает админка.";
 
 /* ---------------- Telegram ---------------- */
-async function tg(method, params, file) {
-  let body, headers;
-  if (file) {
-    body = new FormData();
-    for (const [k, v] of Object.entries(params)) body.append(k, typeof v === "object" ? JSON.stringify(v) : String(v));
-    body.append(file.field, new Blob([file.data], { type: "application/json" }), file.name);
-  } else {
-    body = JSON.stringify(params); headers = { "Content-Type": "application/json" };
+// Временные сбои Telegram (429 «слишком часто», 5xx, обрыв сети) раньше сразу роняли заявку —
+// теперь запрос повторяется несколько раз, с паузой, которую просит сам Telegram.
+async function tg(method, params, file, tries = 5) {
+  for (let a = 1; ; a++) {
+    let body, headers, j;
+    if (file) {
+      body = new FormData();
+      for (const [k, v] of Object.entries(params)) body.append(k, typeof v === "object" ? JSON.stringify(v) : String(v));
+      body.append(file.field, new Blob([file.data], { type: "application/json" }), file.name);
+    } else {
+      body = JSON.stringify(params); headers = { "Content-Type": "application/json" };
+    }
+    try {
+      const r = await fetch(`${TG}/bot${BOT_TOKEN}/${method}`, { method: "POST", headers, body });
+      j = await r.json();
+    } catch (e) {
+      if (a < tries) { await sleep(400 * a); continue; }
+      throw new Error(`${method}: ${e.message}`);
+    }
+    if (j.ok) return j.result;
+    const transient = j.error_code === 429 || j.error_code >= 500;
+    if (transient && a < tries) {
+      const wait = j.parameters && j.parameters.retry_after ? j.parameters.retry_after * 1000 + 200 : 500 * a;
+      await sleep(Math.min(wait, 8000)); continue;
+    }
+    throw new Error(`${method}: ${j.description}`);
   }
-  const r = await fetch(`${TG}/bot${BOT_TOKEN}/${method}`, { method: "POST", headers, body });
-  const j = await r.json();
-  if (!j.ok) throw new Error(`${method}: ${j.description}`);
-  return j.result;
+}
+async function download(path) {
+  for (let a = 1; ; a++) {
+    try {
+      const r = await fetch(`${TG}/file/bot${BOT_TOKEN}/${path}`);
+      if (!r.ok) throw new Error("http " + r.status);
+      return await r.text();
+    } catch (e) { if (a >= 4) throw e; await sleep(400 * a); }
+  }
 }
 const dbFile = db => ({ field: "db", name: "cyberfest-db.json", data: JSON.stringify(db) });
 
@@ -65,8 +89,7 @@ async function readDb(create) {
     await setPointer(ptr.id, ptr.file);
   }
   const f = await tg("getFile", { file_id: ptr.file });
-  const r = await fetch(`${TG}/file/bot${BOT_TOKEN}/${f.file_path}`);
-  return { id: ptr.id, file: ptr.file, db: JSON.parse(await r.text()) };
+  return { id: ptr.id, file: ptr.file, db: JSON.parse(await download(f.file_path)) };
 }
 
 async function writeDb(id, db) {
@@ -146,7 +169,8 @@ async function register(d) {
   const when = tashkentNow();
   const payload = enc => ({ ...enc, ...when });
   const secret = encrypt({ type: type === "solo" ? "Соло" : "Команда", team, lang: d.lang === "uz" ? "uz" : "ru", players, ...when });
-  const rid = crypto.randomUUID();
+  // id приходит из браузера: если первая попытка сохранилась, а ответ потерялся, повтор вернёт тот же номер
+  const rid = /^[a-zA-Z0-9-]{16,64}$/.test(String(d.rid || "")) ? String(d.rid) : crypto.randomUUID();
 
   // запись с проверкой: перед записью сверяем, что базу никто не обновил; после — что наша заявка на месте
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -207,6 +231,7 @@ async function mutateDb(fn) {
     if (!id) return { status: 404, body: { ok: false, error: "empty" } };
     const res = fn(db);
     if (res && res.error) return { status: 400, body: { ok: false, error: res.error } };
+    if (res && res.noop) { delete res.noop; return { status: 200, body: { ok: true, ...res } }; }   // менять нечего — не трогаем базу
     const now = await pointer();
     if (now && now.file !== file) { await sleep(100 + Math.random() * 250); continue; }
     await writeDb(id, db);
@@ -269,17 +294,61 @@ async function dupAction(d) {
   });
 }
 
+/* ---------------- импорт заявок, которые дошли только до Telegram ---------------- */
+const DAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
+async function importItems(d) {
+  if (!isAdmin(d)) { await sleep(800); return { status: 401, body: { ok: false, error: "auth" } }; }
+  const items = (Array.isArray(d.items) ? d.items : []).slice(0, 200);
+  if (!items.length) return { status: 400, body: { ok: false, error: "bad_request" } };
+  const dec = decryptor(String(d.password || ""));
+  const clean2 = it => {
+    const solo = it.type === "solo" || it.type === "Соло";
+    const players = (Array.isArray(it.players) ? it.players : []).slice(0, solo ? 1 : 6).map((p, k) => ({
+      role: solo ? "Соло" : k === 0 ? "Капитан" : k === 5 ? "Запасной" : `Игрок ${k + 1}`,
+      name: clean(p && p.name, 60), nick: clean(p && p.nick, 40), steam: clean(p && p.steam, 80), phone: clean(p && p.phone, 20)
+    }));
+    const date = /^\d{2}\.\d{2}\.\d{4}$/.test(it.date) ? it.date : "";
+    let day = clean(it.day, 20);
+    if (!day && date) { const [dd, mm, yy] = date.split("."); day = DAYS[new Date(Date.UTC(+yy, mm - 1, +dd)).getUTCDay()]; }
+    const time = /^\d{2}:\d{2}(:\d{2})?$/.test(it.time) ? (it.time.length === 5 ? it.time + ":00" : it.time) : "";
+    return { solo, team: solo ? "" : clean(it.team, 60), players, date, day, time, lang: it.lang === "uz" ? "uz" : "ru", tgNumber: Number(it.tgNumber) || 0 };
+  };
+  return mutateDb(db => {
+    // уже есть в базе? — сверяем телефоны (расшифровываем существующие заявки паролем админки)
+    const tkey = t => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+    const known = db.records.map(r => { try { const x = dec(r); return { ph: x.players.map(p => phoneKey(p.phone)).filter(Boolean), team: tkey(x.team) }; } catch (e) { return { ph: [], team: "" }; } });
+    const added = [], skipped = [];
+    let next = db.records.reduce((m, r) => Math.max(m, r.n), db.seq || 0);
+    for (const raw of items) {
+      const it = clean2(raw);
+      const phones = it.players.map(p => phoneKey(p.phone)).filter(Boolean);
+      if (!phones.length || it.players.some(p => !p.name)) { skipped.push({ reason: "invalid", team: it.team }); continue; }
+      // соло — есть в базе, если совпал телефон; команда — если совпали 2+ телефона или телефон + название
+      const dupe = known.some(k => { const o = phones.filter(x => k.ph.includes(x)).length; return it.solo ? o >= 1 : o >= 2 || (o >= 1 && k.team && k.team === tkey(it.team)); });
+      if (dupe) { skipped.push({ reason: "exists", team: it.team, phone: it.players[0].phone }); continue; }
+      const n = ++next;
+      const when = { date: it.date, day: it.day, time: it.time };
+      const secret = encrypt({ type: it.solo ? "Соло" : "Команда", team: it.team, lang: it.lang, players: it.players, ...when, src: "tg", tgNumber: it.tgNumber });
+      db.records.push({ id: crypto.randomUUID(), n, src: "tg", ...secret, ...when });
+      known.push({ ph: phones, team: tkey(it.team) });
+      added.push(n);
+    }
+    if (!added.length) return { added, skipped, noop: true };
+    return { added, skipped };
+  });
+}
+
 async function list(d) {
   const pass = String(d.password || "");
   if (!isAdmin(d)) { await sleep(800); return { status: 401, body: { ok: false, error: "auth" } }; }
   const { db } = await readDb(false);
   const dec = decryptor(pass);
-  const recs = db.records.map(r => { try { return { n: r.n, ...dec(r) }; } catch (e) { return null; } }).filter(Boolean).sort((a, b) => a.n - b.n);
+  const recs = db.records.map(r => { try { return { n: r.n, src: r.src || "", ...dec(r) }; } catch (e) { return null; } }).filter(Boolean).sort((a, b) => a.n - b.n);
   const applications = recs.map(r => ({
     number: r.n, date: r.date, day: r.day, time: r.time, type: r.type, team: r.team,
-    name: r.players[0].name, phone: r.players[0].phone, nick: r.players[0].nick, steam: r.players[0].steam || "", count: r.players.length, lang: r.lang
+    name: r.players[0].name, phone: r.players[0].phone, nick: r.players[0].nick, steam: r.players[0].steam || "", count: r.players.length, lang: r.lang, src: r.src || "site"
   }));
-  const players = recs.flatMap(r => r.players.map(p => ({ number: r.n, date: r.date, type: r.type, team: r.team, role: p.role, name: p.name, nick: p.nick, steam: p.steam || "", phone: p.phone })));
+  const players = recs.flatMap(r => r.players.map(p => ({ number: r.n, date: r.date, type: r.type, team: r.team, role: p.role, name: p.name, nick: p.nick, steam: p.steam || "", phone: p.phone, src: r.src || "site" })));
   return { status: 200, body: { ok: true, applications, players, ignored: db.ignored || [], reg: await regStatus(true) } };
 }
 
@@ -303,6 +372,7 @@ module.exports = async (req, res) => {
       : body.action === "list" ? await list(body)
       : body.action === "setReg" ? await setReg(body)
       : /^dup(Delete|Merge|Ignore)$/.test(body.action) ? await dupAction(body)
+      : body.action === "import" ? await importItems(body)
       : { status: 400, body: { ok: false, error: "unknown_action" } };
     res.status(out.status).json(out.body);
   } catch (e) {
