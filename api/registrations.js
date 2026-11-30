@@ -5,7 +5,9 @@
  *   POST /api/registrations { action: "list", login, password }               → данные для /admin
  *   POST /api/registrations { action: "setReg", login, password, open }      → открыть / закрыть регистрацию вручную
  *   POST /api/registrations { action: "dupDelete"|"dupMerge"|"dupIgnore", numbers, keep, login, password } → чистка дублей в админке
- *   POST /api/registrations { action: "import", items[], login, password }    → добавить заявки, которые есть только в Telegram
+ *   POST /api/registrations { action: "pendingSave", items[] }  → сохранить найденные в Telegram заявки в категорию «Не дошли»
+ *   POST /api/registrations { action: "pendingAdd"|"pendingDismiss", ids[] } → добавить в базу / скрыть
+ *   (все — с login, password админки)
  *   GET  /api/registrations                                                   → { open } — идёт ли сейчас регистрация
  *
  * Регистрация закрывается автоматически в REG_END (28.11, 20:00 по Ташкенту). Админ может закрыть её
@@ -78,6 +80,44 @@ async function pointer() {
   return m ? { id: Number(m[1]), file: m[2] } : null;
 }
 const setPointer = (id, file) => tg("setMyDescription", { description: `db:${id}:${file}`, language_code: POINTER_LANG });
+
+/* ---------------- блокировка записи ----------------
+ * База — один файл, который каждый запрос читает, дополняет и перезаписывает. Если двое пишут одновременно,
+ * второй затирает первого (заявка с номером пропадает, номера задваиваются). Поэтому запись идёт строго по очереди:
+ * «замок» — служебное описание бота LOCK_LANG вида "lock:<кто>:<до какого времени>". Взять замок: убедиться,
+ * что он свободен, записать себя, подождать LOCK_SETTLE (чтобы долетели чужие одновременные попытки) и перечитать —
+ * если там всё ещё мы, замок наш. Если владелец упал, замок сам освобождается через LOCK_TTL.
+ */
+const LOCK_LANG = "io", LOCK_TTL = 20000, LOCK_SETTLE = +process.env.LOCK_SETTLE || 700;
+async function readLock() {
+  const d = await tg("getMyDescription", { language_code: LOCK_LANG });
+  const m = /^lock:(\w+):(\d+)$/.exec((d && d.description) || "");
+  return m ? { who: m[1], until: +m[2] } : null;
+}
+async function tgLock(fn) {
+  const me = crypto.randomBytes(6).toString("hex"), deadline = Date.now() + 45000;
+  for (;;) {
+    if (Date.now() > deadline) throw new Error("lock timeout");
+    const cur = await readLock();
+    if (cur && cur.who !== me && cur.until > Date.now()) { await sleep(150 + Math.random() * 350); continue; }
+    await tg("setMyDescription", { description: `lock:${me}:${Date.now() + LOCK_TTL}`, language_code: LOCK_LANG });
+    await sleep(LOCK_SETTLE);
+    const again = await readLock();
+    if (again && again.who === me) break;
+  }
+  try { return await fn(); }
+  finally {
+    try { const cur = await readLock(); if (cur && cur.who === me) await tg("setMyDescription", { description: "", language_code: LOCK_LANG }); }
+    catch (e) { /* не удалось снять — замок истечёт сам через LOCK_TTL */ }
+  }
+}
+// внутри одного экземпляра функции запросы и так встают в очередь, не дёргая Telegram за замок наперегонки
+let localQueue = Promise.resolve();
+function withLock(fn) {
+  const run = localQueue.then(() => tgLock(fn), () => tgLock(fn));
+  localQueue = run.catch(() => {});
+  return run;
+}
 
 async function readDb(create) {
   let ptr = await pointer();
@@ -172,29 +212,25 @@ async function register(d) {
   // id приходит из браузера: если первая попытка сохранилась, а ответ потерялся, повтор вернёт тот же номер
   const rid = /^[a-zA-Z0-9-]{16,64}$/.test(String(d.rid || "")) ? String(d.rid) : crypto.randomUUID();
 
-  // запись с проверкой: перед записью сверяем, что базу никто не обновил; после — что наша заявка на месте
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const { id, file, db } = await readDb(true);
-    let mine = db.records.find(r => r.id === rid), written = null;
-    if (!mine) {
-      const number = db.records.reduce((m, r) => Math.max(m, r.n), db.seq || 0) + 1;
-      mine = { id: rid, n: number, ...payload(secret) };
-      db.records.push(mine);
-      const now = await pointer();
-      if (now && now.file !== file) { await sleep(80 + Math.random() * 200); continue; }   // кто-то успел записать — перечитываем
-      written = await writeDb(id, db);
-    }
-    await sleep(200 + Math.random() * 200);
-    // быстрая проверка: если база всё ещё наша версия — заявка точно сохранена
-    if (written) { const p = await pointer(); if (p && p.file === written) return { status: 200, body: { ok: true, number: mine.n, ...when, notified: false } }; }
+  // запись под замком (см. withLock), затем контрольное чтение — заявка на месте и номер ни с кем не совпал
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await withLock(async () => {
+      const { id, db } = await readDb(true);
+      let mine = db.records.find(r => r.id === rid);
+      if (mine && db.records.some(r => r.id !== rid && r.n === mine.n)) {    // номер занят другой заявкой — перевыдаём
+        db.records = db.records.filter(r => r.id !== rid); mine = null;
+      }
+      if (!mine) {
+        const number = db.records.reduce((m, r) => Math.max(m, r.n), db.seq || 0) + 1;
+        db.records.push({ id: rid, n: number, ...payload(secret) });
+        await writeDb(id, db);
+      }
+    });
     const check = await readDb(false);
     const saved = check.db.records.find(r => r.id === rid);
-    const dup = saved && check.db.records.some(r => r.id !== rid && r.n === saved.n);
-    if (saved && !dup) return { status: 200, body: { ok: true, number: saved.n, ...when, notified: false } };
-    if (saved && dup) {                                                 // одинаковый номер у двух заявок — берём новый
-      check.db.records = check.db.records.filter(r => r.id !== rid);
-      await writeDb(check.id, check.db);
-    }
+    if (saved && !check.db.records.some(r => r.id !== rid && r.n === saved.n))
+      return { status: 200, body: { ok: true, number: saved.n, ...when, notified: false } };
+    await sleep(200 + Math.random() * 300);
   }
   throw new Error("could not store record");
 }
@@ -225,19 +261,17 @@ function steamKey(v) {
 const nums = a => [...new Set((Array.isArray(a) ? a : []).map(Number).filter(n => Number.isInteger(n) && n > 0))].slice(0, 60);
 
 // чтение → изменение → запись; если за это время базу обновил кто-то другой — повторяем
-async function mutateDb(fn) {
-  for (let a = 0; a < 6; a++) {
-    const { id, file, db } = await readDb(false);
+// изменения из админки — тоже под замком, чтобы не затереть заявку, которая сохраняется в этот же момент
+function mutateDb(fn) {
+  return withLock(async () => {
+    const { id, db } = await readDb(false);
     if (!id) return { status: 404, body: { ok: false, error: "empty" } };
     const res = fn(db);
     if (res && res.error) return { status: 400, body: { ok: false, error: res.error } };
     if (res && res.noop) { delete res.noop; return { status: 200, body: { ok: true, ...res } }; }   // менять нечего — не трогаем базу
-    const now = await pointer();
-    if (now && now.file !== file) { await sleep(100 + Math.random() * 250); continue; }
     await writeDb(id, db);
     return { status: 200, body: { ok: true, ...(res || {}) } };
-  }
-  return { status: 503, body: { ok: false, error: "busy" } };
+  });
 }
 const bumpSeq = db => { db.seq = db.records.reduce((m, r) => Math.max(m, r.n), db.seq || 0); };
 
@@ -294,47 +328,90 @@ async function dupAction(d) {
   });
 }
 
-/* ---------------- импорт заявок, которые дошли только до Telegram ---------------- */
+/* ---------------- «Не дошли»: заявки, которые есть в Telegram, но не попали в базу ----------------
+ * Бот не может читать историю группы, поэтому заявки из Telegram приходят из выгрузки чата (result.json),
+ * которую админ загружает в админке. Найденные «потерянные» заявки хранятся в базе отдельной категорией
+ * db.pending (зашифрованы так же, как заявки) — пока админ не добавит их в базу или не скроет.
+ */
 const DAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
-async function importItems(d) {
+const tkey = t => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+function cleanTg(it) {
+  const solo = it.type === "solo" || it.type === "Соло";
+  const players = (Array.isArray(it.players) ? it.players : []).slice(0, solo ? 1 : 6).map((p, k) => ({
+    role: solo ? "Соло" : k === 0 ? "Капитан" : k === 5 ? "Запасной" : `Игрок ${k + 1}`,
+    name: clean(p && p.name, 60), nick: clean(p && p.nick, 40), steam: clean(p && p.steam, 80), phone: clean(p && p.phone, 20)
+  }));
+  const date = /^\d{2}\.\d{2}\.\d{4}$/.test(it.date) ? it.date : "";
+  let day = clean(it.day, 20);
+  if (!day && date) { const [dd, mm, yy] = date.split("."); day = DAYS[new Date(Date.UTC(+yy, mm - 1, +dd)).getUTCDay()]; }
+  const time = /^\d{2}:\d{2}(:\d{2})?$/.test(it.time) ? (it.time.length === 5 ? it.time + ":00" : it.time) : "";
+  return { type: solo ? "Соло" : "Команда", team: solo ? "" : clean(it.team, 60), players, date, day, time, lang: it.lang === "uz" ? "uz" : "ru", tgNumber: Number(it.tgNumber) || 0 };
+}
+const phonesOf = x => x.players.map(p => phoneKey(p.phone)).filter(Boolean);
+// та же заявка? соло — совпал телефон; команда — 2+ телефона или телефон + название
+const sameApp = (a, b) => {
+  const o = a.ph.filter(x => b.ph.includes(x)).length;
+  return a.solo || b.solo ? o >= 1 : o >= 2 || (o >= 1 && a.team && a.team === b.team);
+};
+const sig = x => ({ ph: phonesOf(x), team: tkey(x.team), solo: x.type === "Соло" });
+
+// новая запись в базе из заявки Telegram
+function addRecord(db, x) {
+  const n = db.records.reduce((m, r) => Math.max(m, r.n), db.seq || 0) + 1;
+  const when = { date: x.date, day: x.day, time: x.time };
+  db.records.push({ id: crypto.randomUUID(), n, src: "tg", ...encrypt({ ...x, ...when, src: "tg" }), ...when });
+  return n;
+}
+
+async function pendingAction(d) {
   if (!isAdmin(d)) { await sleep(800); return { status: 401, body: { ok: false, error: "auth" } }; }
-  const items = (Array.isArray(d.items) ? d.items : []).slice(0, 200);
-  if (!items.length) return { status: 400, body: { ok: false, error: "bad_request" } };
   const dec = decryptor(String(d.password || ""));
-  const clean2 = it => {
-    const solo = it.type === "solo" || it.type === "Соло";
-    const players = (Array.isArray(it.players) ? it.players : []).slice(0, solo ? 1 : 6).map((p, k) => ({
-      role: solo ? "Соло" : k === 0 ? "Капитан" : k === 5 ? "Запасной" : `Игрок ${k + 1}`,
-      name: clean(p && p.name, 60), nick: clean(p && p.nick, 40), steam: clean(p && p.steam, 80), phone: clean(p && p.phone, 20)
-    }));
-    const date = /^\d{2}\.\d{2}\.\d{4}$/.test(it.date) ? it.date : "";
-    let day = clean(it.day, 20);
-    if (!day && date) { const [dd, mm, yy] = date.split("."); day = DAYS[new Date(Date.UTC(+yy, mm - 1, +dd)).getUTCDay()]; }
-    const time = /^\d{2}:\d{2}(:\d{2})?$/.test(it.time) ? (it.time.length === 5 ? it.time + ":00" : it.time) : "";
-    return { solo, team: solo ? "" : clean(it.team, 60), players, date, day, time, lang: it.lang === "uz" ? "uz" : "ru", tgNumber: Number(it.tgNumber) || 0 };
-  };
+  const decAll = list => (list || []).map(r => { try { return dec(r); } catch (e) { return null; } });
+
+  if (d.action === "pendingSave" || d.action === "import") {
+    const items = (Array.isArray(d.items) ? d.items : []).slice(0, 1500).map(cleanTg)
+      .filter(x => x.players.length && x.players.every(p => p.name) && phonesOf(x).length);
+    if (!items.length) return { status: 400, body: { ok: false, error: "empty" } };
+    return mutateDb(db => {
+      const inDb = decAll(db.records).filter(Boolean).map(sig);
+      const pend = decAll(db.pending).filter(Boolean).map(sig);
+      const dism = decAll(db.pendingDismissed).filter(Boolean).map(x => ({ ph: x.ph, team: x.team, solo: x.solo }));
+      const res = { found: items.length, inDb: 0, already: 0, dismissed: 0, saved: 0, added: [] };
+      db.pending = db.pending || [];
+      for (const x of items) {
+        const s = sig(x);
+        if (inDb.some(k => sameApp(s, k))) { res.inDb++; continue; }
+        if (d.action === "import") { res.added.push(addRecord(db, x)); inDb.push(s); continue; }   // сразу в базу
+        if (pend.some(k => sameApp(s, k))) { res.already++; continue; }
+        if (dism.some(k => sameApp(s, k))) { res.dismissed++; continue; }
+        db.pending.push({ pid: crypto.randomUUID(), at: Date.now(), ...encrypt(x) });
+        pend.push(s); res.saved++;
+      }
+      if (!res.saved && !res.added.length) res.noop = true;
+      return res;
+    });
+  }
+
+  const ids = (Array.isArray(d.ids) ? d.ids : []).map(String).slice(0, 500);
+  if (!ids.length) return { status: 400, body: { ok: false, error: "bad_request" } };
   return mutateDb(db => {
-    // уже есть в базе? — сверяем телефоны (расшифровываем существующие заявки паролем админки)
-    const tkey = t => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-    const known = db.records.map(r => { try { const x = dec(r); return { ph: x.players.map(p => phoneKey(p.phone)).filter(Boolean), team: tkey(x.team) }; } catch (e) { return { ph: [], team: "" }; } });
-    const added = [], skipped = [];
-    let next = db.records.reduce((m, r) => Math.max(m, r.n), db.seq || 0);
-    for (const raw of items) {
-      const it = clean2(raw);
-      const phones = it.players.map(p => phoneKey(p.phone)).filter(Boolean);
-      if (!phones.length || it.players.some(p => !p.name)) { skipped.push({ reason: "invalid", team: it.team }); continue; }
-      // соло — есть в базе, если совпал телефон; команда — если совпали 2+ телефона или телефон + название
-      const dupe = known.some(k => { const o = phones.filter(x => k.ph.includes(x)).length; return it.solo ? o >= 1 : o >= 2 || (o >= 1 && k.team && k.team === tkey(it.team)); });
-      if (dupe) { skipped.push({ reason: "exists", team: it.team, phone: it.players[0].phone }); continue; }
-      const n = ++next;
-      const when = { date: it.date, day: it.day, time: it.time };
-      const secret = encrypt({ type: it.solo ? "Соло" : "Команда", team: it.team, lang: it.lang, players: it.players, ...when, src: "tg", tgNumber: it.tgNumber });
-      db.records.push({ id: crypto.randomUUID(), n, src: "tg", ...secret, ...when });
-      known.push({ ph: phones, team: tkey(it.team) });
-      added.push(n);
+    const pick = (db.pending || []).filter(r => ids.includes(r.pid));
+    if (!pick.length) return { error: "not_found" };
+    const res = { added: [], dismissed: 0, inDb: 0 };
+    if (d.action === "pendingAdd") {
+      const inDb = decAll(db.records).filter(Boolean).map(sig);
+      for (const r of pick) {
+        let x; try { x = dec(r); } catch (e) { continue; }
+        const s = sig(x);
+        if (inDb.some(k => sameApp(s, k))) { res.inDb++; continue; }      // уже попала в базу другим путём
+        res.added.push(addRecord(db, x)); inDb.push(s);
+      }
+    } else {                                                            // pendingDismiss: «не добавлять» — запоминаем, чтобы не всплывала снова
+      db.pendingDismissed = db.pendingDismissed || [];
+      for (const r of pick) { try { const x = dec(r); db.pendingDismissed.push(encrypt(sig(x))); res.dismissed++; } catch (e) {} }
     }
-    if (!added.length) return { added, skipped, noop: true };
-    return { added, skipped };
+    db.pending = db.pending.filter(r => !ids.includes(r.pid));
+    return res;
   });
 }
 
@@ -349,7 +426,10 @@ async function list(d) {
     name: r.players[0].name, phone: r.players[0].phone, nick: r.players[0].nick, steam: r.players[0].steam || "", count: r.players.length, lang: r.lang, src: r.src || "site"
   }));
   const players = recs.flatMap(r => r.players.map(p => ({ number: r.n, date: r.date, type: r.type, team: r.team, role: p.role, name: p.name, nick: p.nick, steam: p.steam || "", phone: p.phone, src: r.src || "site" })));
-  return { status: 200, body: { ok: true, applications, players, ignored: db.ignored || [], reg: await regStatus(true) } };
+  const inDb = recs.map(sig);
+  const pending = (db.pending || []).map(r => { try { return { pid: r.pid, at: r.at, ...dec(r) }; } catch (e) { return null; } })
+    .filter(x => x && !inDb.some(k => sameApp(sig(x), k)));
+  return { status: 200, body: { ok: true, applications, players, pending, ignored: db.ignored || [], reg: await regStatus(true) } };
 }
 
 module.exports = async (req, res) => {
@@ -372,7 +452,7 @@ module.exports = async (req, res) => {
       : body.action === "list" ? await list(body)
       : body.action === "setReg" ? await setReg(body)
       : /^dup(Delete|Merge|Ignore)$/.test(body.action) ? await dupAction(body)
-      : body.action === "import" ? await importItems(body)
+      : /^(import|pendingSave|pendingAdd|pendingDismiss)$/.test(body.action) ? await pendingAction(body)
       : { status: 400, body: { ok: false, error: "unknown_action" } };
     res.status(out.status).json(out.body);
   } catch (e) {

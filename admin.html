@@ -86,6 +86,12 @@ main{max-width:1400px;margin:0 auto;padding:22px 24px 80px}
 .tag.tg{color:#ffc58a;border-color:rgba(255,138,31,.45);background:rgba(255,138,31,.1)}
 .tab.sync{margin-left:auto}
 .tab.sync + .tab.dup{margin-left:0}
+.lost-h{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:6px}
+.lost-h h3{margin:0}
+.lost-acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.sc details summary{cursor:pointer;color:var(--gold-hi);font-family:var(--display);letter-spacing:.1em;text-transform:uppercase;font-size:15px}
+.sc details[open] summary{margin-bottom:10px}
+.pl{color:var(--muted);font-size:13px;white-space:normal;min-width:260px}
 .sync[hidden]{display:none}
 .sync{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
 .sync>*{min-width:0}
@@ -203,7 +209,7 @@ tr.fresh{animation:fresh 4s ease-out}
     <div class="tabs" role="tablist">
       <button class="tab" type="button" role="tab" data-tab="apps" aria-selected="true">Заявки<b id="cApps">0</b></button>
       <button class="tab" type="button" role="tab" data-tab="players" aria-selected="false">Игроки<b id="cPlayers">0</b></button>
-      <button class="tab sync" type="button" role="tab" data-tab="sync" aria-selected="false" title="Найти заявки, которые есть в Telegram-группе, но не попали в базу">Сверка с Telegram</button>
+      <button class="tab sync dup" type="button" role="tab" data-tab="sync" id="tabLost" aria-selected="false" title="Заявки, которые есть в Telegram-группе, но не попали в базу админки">Не дошли<b id="cLost">0</b></button>
       <button class="tab dup" type="button" role="tab" data-tab="dups" id="tabDup" aria-selected="false" title="Заявки с одинаковым телефоном, Steam ID или названием команды">Дубли<b id="cDups">0</b></button>
     </div>
     <div class="bar" id="bar">
@@ -212,23 +218,26 @@ tr.fresh{animation:fresh 4s ease-out}
     </div>
     <div class="dups" id="dups" hidden></div>
     <div class="sync" id="sync" hidden>
+      <div class="sc" id="lostBox"></div>
       <div class="sc">
-        <h3>Сверка с Telegram</h3>
-        <p>Если сервер не смог сохранить заявку, форма всё равно отправляет её в группу — но <b>без строки «🏆 Участник #…»</b> (с 30.11 — с пометкой «⚠️ НЕ СОХРАНЕНО В БАЗЕ»), и в админке её нет. Здесь такие заявки находятся и добавляются в базу.</p>
+        <h3>Найти недошедшие заявки</h3>
+        <p>Если сервер не смог сохранить заявку, форма всё равно отправляет её в группу — но <b>без строки «🏆 Участник #…»</b> (с 30.11 — с пометкой «⚠️ НЕ СОХРАНЕНО В БАЗЕ»), и в базе её нет. Бот Telegram не умеет читать историю группы, поэтому её нужно один раз выгрузить:</p>
         <ol>
           <li>Telegram Desktop → группа с заявками → <b>⋮ → «Экспорт истории чата»</b>.</li>
           <li>Снимите все галочки (фото, видео, файлы), формат — <b>«Машиночитаемый JSON»</b>.</li>
-          <li>Загрузите полученный <b>result.json</b> сюда — или вставьте текст заявок из Telegram в поле ниже.</li>
+          <li>Загрузите полученный <b>result.json</b> сюда — или вставьте текст заявок в поле ниже и нажмите «Проверить».</li>
         </ol>
+        <p>Сайт сравнит каждую заявку из Telegram с базой. Те, которых нет, сохранятся на сервере в категории «Не дошли» выше — их увидит любой, кто зайдёт в админку. Повторная загрузка не создаёт дублей.</p>
         <div class="sc-row">
           <span class="btn btn-ghost file">Выбрать result.json<input type="file" id="syncFile" accept=".json,application/json"></span>
           <span id="syncFileName" class="dnote"></span>
         </div>
-        <textarea id="syncText" placeholder="…или вставьте сюда одну или несколько заявок из Telegram (как они пришли в группу)"></textarea>
-        <div class="sc-row"><button class="btn btn-gold" id="syncRun" type="button">Проверить</button></div>
+        <details><summary>Вставить текст вручную</summary>
+          <textarea id="syncText" placeholder="Одна или несколько заявок из Telegram — как они пришли в группу"></textarea>
+          <div class="sc-row"><button class="btn btn-gold" id="syncRun" type="button">Проверить</button></div>
+        </details>
         <div id="syncMsg"></div>
       </div>
-      <div id="syncOut"></div>
     </div>
     <div class="wrap" id="tbl">
       <table>
@@ -294,6 +303,7 @@ function apply(j) {
   players = (j.players || []).slice().sort((a, b) => b.number - a.number || roleOrder(a.role) - roleOrder(b.role));
   if (j.reg) showReg(j.reg);
   ignored = new Set(j.ignored || []);
+  lost = (j.pending || []).slice().sort((a, b) => (a.date || "").split(".").reverse().join("").localeCompare((b.date || "").split(".").reverse().join("")) || (a.time || "").localeCompare(b.time || ""));
   render(); setLive(true, "обновлено " + new Date().toLocaleTimeString("ru-RU"));
 }
 const roleOrder = r => r === "Капитан" ? 0 : r === "Соло" ? 0 : parseInt(String(r).replace(/\D/g, "")) || 9;
@@ -311,6 +321,7 @@ const HEAD = {
 };
 function render() {
   computeDups();
+  renderLost();
   $("#bar").hidden = $("#tbl").hidden = tab === "dups" || tab === "sync"; $("#dups").hidden = tab !== "dups"; $("#sync").hidden = tab !== "sync";
   $("#sAll").textContent = apps.length;
   $("#sTeam").textContent = apps.filter(r => r.type === "Команда").length;
@@ -419,30 +430,62 @@ function findInDb(a) {
   }
   return 0;
 }
-let syncApps = [], syncPick = new Set(), syncRaw = "";
-function runSync() {
-  const raw = syncRaw || $("#syncText").value;
-  const msg = $("#syncMsg"); msg.innerHTML = "";
+/* ---------- категория «Не дошли» (хранится на сервере) ---------- */
+let lost = [], lostPick = new Set(), lostHtml = "", lostBusy = false;
+function renderLost() {
+  $("#cLost").textContent = lost.length;
+  $("#tabLost").classList.toggle("has", lost.length > 0);
+  if (tab !== "sync") return;
+  lostPick = new Set([...lostPick].filter(id => lost.some(x => x.pid === id)));
+  const who = p => `${esc(p.name)}${p.nick ? " (" + esc(p.nick) + ")" : ""} · ${esc(p.phone)}`;
+  let h = `<div class="lost-h"><h3>Не дошли в админку</h3><span class="sum" style="margin:0"><span class="${lost.length ? "bad" : "good"}">${lost.length ? "Ждут решения: <b>" + lost.length + "</b>" : "Всё на месте"}</span></span></div>`;
+  if (!lost.length) h += `<p>Сейчас здесь пусто: все найденные в Telegram заявки есть в базе. Чтобы проверить группу заново, загрузите свежую выгрузку чата ниже.</p>`;
+  else h += `<p>Эти заявки пришли в Telegram-группу, но не сохранились в базе сайта. <b>«Добавить в базу»</b> — заявка получит новый номер, сохранит дату и время из Telegram и появится в «Заявках» с источником «Telegram». <b>«Скрыть»</b> — если это тест или мусор (больше не всплывёт).</p>
+    <div class="wrap" style="margin-top:12px"><table><thead><tr><th><input type="checkbox" id="lostAll" ${lostPick.size === lost.length ? "checked" : ""} aria-label="Выбрать все"></th><th>Дата</th><th>Время</th><th>Тип</th><th>Команда</th><th>Капитан / игрок</th><th>Телефон</th><th>Игроков</th><th>Состав</th><th>В Telegram</th></tr></thead><tbody>
+    ${lost.map(x => `<tr><td><input type="checkbox" data-lp="${x.pid}" ${lostPick.has(x.pid) ? "checked" : ""}></td><td>${esc(x.date)}</td><td>${esc(x.time)}</td><td><span class="tag ${x.type === "Соло" ? "solo" : "team"}">${esc(x.type)}</span></td><td>${esc(x.team || "—")}</td><td>${esc(x.players[0].name)}</td><td>${esc(x.players[0].phone)}</td><td>${x.players.length}</td><td class="pl">${x.players.slice(1).map(who).join("<br>") || "—"}</td><td class="dim">${x.tgNumber ? "был #" + x.tgNumber : "без номера"}</td></tr>`).join("")}
+    </tbody></table></div>
+    <div class="lost-acts"><button class="btn btn-gold" type="button" data-lact="add" ${lostPick.size ? "" : "disabled"}>Добавить в базу (${lostPick.size})</button><button class="btn btn-ghost" type="button" data-lact="dismiss" ${lostPick.size ? "" : "disabled"}>Скрыть (${lostPick.size})</button></div>`;
+  h += `<div id="lostRes"></div>`;
+  if (h !== lostHtml) { const keep = $("#lostRes") && $("#lostRes").innerHTML; $("#lostBox").innerHTML = h; lostHtml = h; if (keep) $("#lostRes").innerHTML = keep; }
+}
+$("#lostBox").addEventListener("change", e => {
+  if (e.target.id === "lostAll") { lostPick = e.target.checked ? new Set(lost.map(x => x.pid)) : new Set(); }
+  else if (e.target.dataset.lp) { e.target.checked ? lostPick.add(e.target.dataset.lp) : lostPick.delete(e.target.dataset.lp); }
+  else return;
+  renderLost();
+});
+$("#lostBox").addEventListener("click", async e => {
+  const b = e.target.closest("[data-lact]"); if (!b || lostBusy || !creds || !lostPick.size) return;
+  const add = b.dataset.lact === "add", ids = [...lostPick];
+  if (!confirm(add ? `Добавить в базу ${ids.length} заявок из Telegram?` : `Скрыть ${ids.length} заявок? Они не будут добавлены в базу и больше не появятся в этом списке.`)) return;
+  lostBusy = true; b.disabled = true; b.textContent = add ? "Добавляем…" : "Скрываем…";
+  try {
+    const j = await call({ action: add ? "pendingAdd" : "pendingDismiss", ids, ...creds });
+    if (!j.ok) throw new Error(j.error);
+    lostPick = new Set(); lostHtml = "";
+    await refresh();
+    $("#lostRes").innerHTML = `<p class="okmsg">${add ? `Добавлено в базу: ${j.added.length ? j.added.map(n => "#" + n).join(", ") : "0"}${j.inDb ? ` · уже были в базе: ${j.inDb}` : ""}` : `Скрыто: ${j.dismissed}`}</p>`;
+  } catch (err) {
+    lostHtml = ""; renderLost();
+    $("#lostRes").innerHTML = `<p class="errmsg">Не получилось. Попробуйте ещё раз.</p>`;
+  } finally { lostBusy = false; }
+});
+
+let syncRaw = "";
+async function runSync() {
+  const raw = syncRaw || $("#syncText").value, msg = $("#syncMsg");
   if (!raw.trim()) { msg.innerHTML = `<p class="errmsg">Загрузите result.json или вставьте текст заявок.</p>`; return; }
   const { apps: found, bad } = collectApps(raw);
-  syncApps = found.map(a => ({ ...a, inDb: findInDb(a) }));
-  syncPick = new Set(syncApps.map((a, i) => a.inDb ? -1 : i).filter(i => i >= 0));
-  renderSync(bad);
-}
-function renderSync(bad = 0) {
-  const miss = syncApps.map((a, i) => ({ a, i })).filter(x => !x.a.inDb), have = syncApps.length - miss.length;
-  let h = `<div class="sc"><div class="sum"><span>Заявок в Telegram: <b>${syncApps.length}</b></span><span class="good">Есть в базе: <b>${have}</b></span><span class="${miss.length ? "bad" : "good"}">Нет в базе: <b>${miss.length}</b></span>${bad ? `<span>Не распознано: ${bad}</span>` : ""}</div>`;
-  if (!syncApps.length) h += `<p>В тексте не найдено ни одной заявки. Нужен экспорт именно той группы, куда приходят заявки, или текст сообщений бота.</p>`;
-  else if (!miss.length) h += `<p>Все заявки из Telegram уже есть в базе.</p>`;
-  else {
-    h += `<p>Эти заявки есть в Telegram, но их нет в админке. Отметьте нужные и нажмите «Добавить в базу» — они получат новые номера, сохранят дату и время из сообщения и будут помечены «Telegram» в колонке «Источник».</p>
-    <div class="wrap" style="margin-top:12px"><table><thead><tr><th><input type="checkbox" id="syncAll" ${syncPick.size === miss.length ? "checked" : ""}></th><th>Дата</th><th>Время</th><th>Тип</th><th>Команда</th><th>Капитан / игрок</th><th>Телефон</th><th>Игроков</th><th>В Telegram</th></tr></thead><tbody>
-    ${miss.map(({ a, i }) => `<tr><td><input type="checkbox" data-pick="${i}" ${syncPick.has(i) ? "checked" : ""}></td><td>${esc(a.date)}</td><td>${esc(a.time)}</td><td><span class="tag ${a.type === "solo" ? "solo" : "team"}">${a.type === "solo" ? "Соло" : "Команда"}</span></td><td>${esc(a.team || "—")}</td><td>${esc(a.players[0].name)}</td><td>${esc(a.players[0].phone)}</td><td>${a.players.length}</td><td class="dim">${a.tgNumber ? "был #" + a.tgNumber : "без номера"}</td></tr>`).join("")}
-    </tbody></table></div>
-    <div class="sc-row" style="margin-top:16px"><button class="btn btn-gold" id="syncAdd" type="button" ${syncPick.size ? "" : "disabled"}>Добавить в базу (${syncPick.size})</button></div>`;
-  }
-  h += `<div id="syncRes"></div></div>`;
-  $("#syncOut").innerHTML = h;
+  if (!found.length) { msg.innerHTML = `<p class="errmsg">В файле не найдено ни одной заявки. Нужна выгрузка именно той группы, куда приходят заявки${bad ? ` (не распознано сообщений: ${bad})` : ""}.</p>`; return; }
+  const miss = found.filter(a => !findInDb(a));
+  if (!miss.length) { msg.innerHTML = `<p class="okmsg">Заявок в Telegram: ${found.length}. Все они есть в базе ✓</p>`; return; }
+  msg.innerHTML = `<p class="dnote">Найдено в Telegram: ${found.length}, нет в базе: ${miss.length}. Сохраняю…</p>`;
+  try {
+    const j = await call({ action: "pendingSave", items: miss, ...creds });
+    if (!j.ok) throw new Error(j.error);
+    lostHtml = ""; await refresh();
+    msg.innerHTML = `<p class="okmsg">Заявок в Telegram: ${found.length} · есть в базе: ${found.length - miss.length + (j.inDb || 0)} · новых в «Не дошли»: ${j.saved}${j.already ? ` · уже были в списке: ${j.already}` : ""}${j.dismissed ? ` · скрыты ранее: ${j.dismissed}` : ""}${bad ? ` · не распознано: ${bad}` : ""}</p>`;
+  } catch (e) { msg.innerHTML = `<p class="errmsg">Не получилось сохранить. Попробуйте ещё раз.</p>`; }
 }
 $("#syncFile").addEventListener("change", e => {
   const f = e.target.files[0]; if (!f) return;
@@ -453,30 +496,6 @@ $("#syncFile").addEventListener("change", e => {
 });
 $("#syncText").addEventListener("input", () => { syncRaw = ""; $("#syncFile").value = ""; $("#syncFileName").textContent = ""; });
 $("#syncRun").addEventListener("click", runSync);
-$("#syncOut").addEventListener("change", e => {
-  if (e.target.id === "syncAll") { syncApps.forEach((a, i) => { if (!a.inDb) e.target.checked ? syncPick.add(i) : syncPick.delete(i); }); renderSync(); return; }
-  const i = e.target.dataset.pick; if (i == null) return;
-  e.target.checked ? syncPick.add(+i) : syncPick.delete(+i); renderSync();
-});
-$("#syncOut").addEventListener("click", async e => {
-  if (e.target.id !== "syncAdd" || !creds) return;
-  const items = [...syncPick].map(i => syncApps[i]).filter(Boolean);
-  if (!items.length || !confirm(`Добавить в базу ${items.length} заявок из Telegram?`)) return;
-  const b = e.target; b.disabled = true; b.textContent = "Добавляем…";
-  try {
-    const j = await call({ action: "import", items, ...creds });
-    if (!j.ok) throw new Error(j.error);
-    await refresh();
-    syncApps = syncApps.map(a => ({ ...a, inDb: findInDb(a) }));
-    syncPick = new Set();
-    renderSync();
-    const ex = (j.skipped || []).filter(s => s.reason === "exists").length;
-    $("#syncRes").innerHTML = `<p class="okmsg">Добавлено: ${j.added.length ? j.added.map(n => "#" + n).join(", ") : "0"}${ex ? ` · уже были в базе: ${ex}` : ""}</p>`;
-  } catch (err) {
-    b.disabled = false; b.textContent = `Добавить в базу (${items.length})`;
-    $("#syncRes").innerHTML = `<p class="errmsg">Не получилось добавить. Попробуйте ещё раз.</p>`;
-  }
-});
 
 /* ---------- дубли: автопоиск по телефону, Steam ID и названию команды ---------- */
 let dupGroups = [], dupNums = new Set(), ignored = new Set(), ignoredFound = 0, showIgnored = false, keepSel = {}, lastDupHtml = "", busy = false;
